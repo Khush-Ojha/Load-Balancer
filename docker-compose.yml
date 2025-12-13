@@ -1,0 +1,28 @@
+version: '3'
+services:
+  # The Load Balancer (Your Code)
+  lb:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - SERVERS=http://be1:80,http://be2:80,http://be3:80
+    depends_on:
+      - be1
+      - be2
+      - be3
+
+  # Fake Backend 1
+  be1:
+    image: traefik/whoami
+    hostname: backend-1
+
+  # Fake Backend 2
+  be2:
+    image: traefik/whoami
+    hostname: backend-2
+
+  # Fake Backend 3
+  be3:
+    image: traefik/whoami
+    hostname: backend-3
