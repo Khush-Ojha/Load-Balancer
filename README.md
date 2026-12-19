@@ -1,95 +1,86 @@
-# Go-LoadBalancer
+# Go Load Balancer
 
-![Go Version](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go)
-![Docker](https://img.shields.io/badge/Docker-Enabled-2496ED?style=flat&logo=docker)
-![License](https://img.shields.io/badge/License-MIT-green)
-
-A high-performance, concurrency-safe HTTP Load Balancer built from scratch using Go.
-
-This project demonstrates core distributed system concepts including **Round-Robin scheduling**, **Active Health Checks**, and **Fault Tolerance**, without relying on external frameworks.
-
-## 🚀 Features
-
-- **Round-Robin Scheduling:** Distributes incoming traffic evenly across a pool of healthy servers.
-- **Active Health Checks:** Periodically pings backends (every 20s). Automatically removes dead servers from the rotation and re-adds them when they recover.
-- **Concurrency Safe:** Uses `sync.RWMutex` and `sync/atomic` to handle concurrent requests and state updates safely without race conditions.
-- **Dockerized:** Fully containerized setup with `docker-compose` for instant deployment.
-- **Fault Tolerant:** Skips dead servers instantly during request handling.
-
-## 🛠️ Architecture
+An HTTP reverse proxy that distributes requests across healthy backends in round-robin order. If a backend stops accepting connections, the proxy skips it until a TCP health check succeeds.
 
 ```mermaid
-graph TD
-    Client[Client Request] -->|HTTP| LB[Go Load Balancer :8000]
-    LB -->|Round Robin| S1[Backend 1]
-    LB -->|Round Robin| S2[Backend 2]
-    LB -->|Round Robin| S3[Backend 3]
-
-    subgraph "Docker Network"
-    LB
-    S1
-    S2
-    S3
-    end
+flowchart LR
+    Client -->|HTTP| Proxy[Go proxy on port 8000]
+    Proxy --> A[Backend 1]
+    Proxy --> B[Backend 2]
+    Proxy --> C[Backend 3]
 ```
 
-💻 Tech Stack
-Language: Go (Golang)
+## See the rotation locally
 
-Standard Libs: net/http, net/http/httputil, sync, sync/atomic
+Use Go 1.25.1 or newer. The demo needs ports `8000` and `8081–8083`. Run the Go programs by filename because each has its own `main` function.
 
-Infrastructure: Docker, Docker Compose
+**Terminal 1 · Start the three sample backends**
 
-🏃‍♂️ Quick Start (Docker)
-The easiest way to run the system is with Docker Compose. This spins up the Load Balancer and 3 mock backend servers.
+```sh
+git clone https://github.com/Khush-Ojha/Load-Balancer.git
+cd Load-Balancer
+go run test_servers.go
+```
 
-Clone the repository
+**Terminal 2 · Start the proxy** from the same directory.
 
-Bash
-
-git clone [https://github.com/YOUR_USERNAME/go-loadbalancer.git](https://github.com/YOUR_USERNAME/go-loadbalancer.git)
-cd go-loadbalancer
-Run with Docker Compose
-
-Bash
-
-docker-compose up --build
-Test the Load Balancer Open your browser to http://localhost:8000 or use curl:
-
-Bash
-
-curl http://localhost:8000
-You will see the response cycle through backend-1, backend-2, and backend-3.
-
-⚙️ Manual Setup (Local)
-If you don't have Docker, you can run it locally with Go installed.
-
-Start the Mock Servers Open 3 separate terminals and run:
-
-Bash
-
-go run single_server.go -p 8081
-go run single_server.go -p 8082
-go run single_server.go -p 8083
-Start the Load Balancer In a new terminal:
-
-Bash
-
-# By default, it looks for servers on localhost:8081, 8082, 8083
-
+```sh
 go run main.go
-🧠 Key Learnings & Concepts
-Reverse Proxying: implemented using httputil.ReverseProxy to intercept and forward requests.
+```
 
-Atomic Operations: Used atomic.AddUint64 for the request counter to avoid race conditions in high-throughput scenarios, which is faster than standard Mutex locking.
+**Terminal 3 · Send three requests**
 
-Deadlock Prevention: Carefully managed RWMutex locks when reading/updating server health status to ensure the system never hangs.
+```sh
+curl http://localhost:8000/
+curl http://localhost:8000/
+curl http://localhost:8000/
+```
 
-Containerization: Configured multi-stage Docker builds to create a lightweight Alpine-based production image.
+With a fresh proxy and all three servers up, the first three requests produce this rotation.
 
-📸 Screenshots
-(The system detecting backend servers and health status)
-![alt text](image.png)
-![alt text](image-1.png)
-![alt text](image-2.png)
+```text
+Hello from Server :8082
+Hello from Server :8083
+Hello from Server :8081
+```
 
+The [selector](main.go#L75) increments its counter before choosing a backend, so the first request goes to the second server. To use your own backends, set `SERVERS` before starting the proxy. Use comma-separated URLs with explicit ports and no spaces, such as `http://localhost:9001,http://localhost:9002`.
+
+## Test failover with Docker Compose
+
+Stop the local Go processes first. [Compose](docker-compose.yml) runs the proxy and three independent backends. Each response includes a `Hostname` field identifying the backend.
+
+```sh
+docker compose up --build -d
+curl http://localhost:8000/
+docker compose stop be2
+```
+
+Check `docker compose logs lb` until you see `http://be2:80 [down]`. Repeat the curl request a few times. Only `backend-1` and `backend-3` should respond.
+
+```sh
+docker compose start be2
+```
+
+After the next successful health check, `backend-2` should appear again. Run `docker compose down` to remove the demo containers.
+
+<details>
+<summary>See the three backend responses</summary>
+
+![First container reports Hostname backend-1](image.png)
+![Second container reports Hostname backend-2](image-1.png)
+![Third container reports Hostname backend-3](image-2.png)
+
+</details>
+
+## What happens on failure?
+
+| Event | Proxy behavior |
+| --- | --- |
+| A request hits an unreachable backend | The [proxy error handler](main.go#L47) marks it down and returns HTTP 503 without retrying that request. |
+| All backends are down | The [request handler](main.go#L126) returns HTTP 503 with `Service not available`. |
+| A backend accepts TCP connections again | The next successful [health check](main.go#L99) returns it to the rotation. |
+
+Checks run sequentially with a two-second connection timeout per backend and a 20-second pause between rounds. A successful TCP connection shows that the port is open. The check does not inspect the HTTP response.
+
+In a [routing test](https://github.com/Khush-Ojha/Khush-Ojha/blob/2a764b0c1640a0f2245a8a3c5f0cf9955e82a0f3/evidence/README.md#backend-selection), the two healthy backends each received 1,500 of 3,000 selections. After recovery, all three received 1,000 each. These counts measure the selector in memory.
